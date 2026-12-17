@@ -42,7 +42,7 @@ function registerStickyHandlers(mainWindow, stickyManager, screenshotUtils, remi
 
   let currentDraggingNoteId = null;
   let reminderDialogWindows = new Map(); // taskId -> dialogWindow
-  const dragStateMap = new Map(); // noteId -> { startScreenX, startScreenY, winX, winY }
+  const dragStateMap = new Map(); // noteId -> { startScreenX, startScreenY, winX, winY, width, height }
 
   ipcMain.on('start-sticky-drag', (event, noteId, startScreenX, startScreenY) => {
     const note = stickyManager.notes.get(noteId);
@@ -51,7 +51,16 @@ function registerStickyHandlers(mainWindow, stickyManager, screenshotUtils, remi
     stickyManager.startDrag(noteId, startScreenX, startScreenY);
 
     const [winX, winY] = note.win.getPosition();
-    dragStateMap.set(noteId, { startScreenX, startScreenY, winX, winY });
+    const bounds = note.win.getBounds();
+    // 记录拖拽起始宽高：拖拽过程中必须固定尺寸（原因见 sticky-drag-move）
+    dragStateMap.set(noteId, {
+      startScreenX,
+      startScreenY,
+      winX,
+      winY,
+      width: bounds.width,
+      height: bounds.height
+    });
 });
 
 ipcMain.on('sticky-drag-move', (event, noteId, screenX, screenY) => {
@@ -60,9 +69,11 @@ ipcMain.on('sticky-drag-move', (event, noteId, screenX, screenY) => {
     const note = stickyManager.notes.get(noteId);
     if (!note || note.win.isDestroyed()) return;
 
-    const newX = screenX - state.startScreenX + state.winX;
-    const newY = screenY - state.startScreenY + state.winY;
-    note.win.setPosition(newX, newY);
+    const newX = Math.round(screenX - state.startScreenX + state.winX);
+    const newY = Math.round(screenY - state.startScreenY + state.winY);
+    // 必须显式带上宽高：Windows 在非 100% 缩放（125%/150%）下把 DIP 换算成物理像素时向上取整，
+    // 只用 setPosition 连续移动会把取整误差累加到尺寸上，导致便签越拖越宽
+    note.win.setBounds({ x: newX, y: newY, width: state.width, height: state.height });
 });
 
 ipcMain.on('sticky-drag-end', (event, noteId) => {
@@ -171,13 +182,13 @@ ipcMain.on('sticky-drag-end', (event, noteId) => {
     let newX = currentBounds.x;
     let newY = currentBounds.y;
 
-    // 仅调整贴边方向的坐标，垂直/水平另一轴保持展开时的位置不变
+    // 仅调整贴边方向的坐标，垂直/水平另一轴保持展开时的位置不变（基于工作区原点，兼容任务栏/多显示器）
     if (edge === 'right') {
-      newX = workArea.width - foldedSize;
+      newX = workArea.x + workArea.width - foldedSize;
     } else if (edge === 'left') {
-      newX = 0;
+      newX = workArea.x;
     } else if (edge === 'top') {
-      newY = 0;
+      newY = workArea.y;
     }
 
     if (!note.isFolded) {

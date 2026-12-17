@@ -163,11 +163,11 @@ class StickyNoteManager {
         let newY = bounds.y;
 
         if (note.snapEdge === 'right') {
-          newX = workArea.width - newSize;
+          newX = workArea.x + workArea.width - newSize;
         } else if (note.snapEdge === 'left') {
-          newX = 0;
+          newX = workArea.x;
         } else if (note.snapEdge === 'top') {
-          newY = 0;
+          newY = workArea.y;
         }
 
         note.win.setMinimumSize(newSize, newSize);
@@ -193,14 +193,14 @@ class StickyNoteManager {
       let newY = note.win.getBounds().y;
 
       if (newEdge === 'right') {
-        newX = workArea.width - size;
-        newY = 0;
+        newX = workArea.x + workArea.width - size;
+        newY = workArea.y;
       } else if (newEdge === 'left') {
-        newX = 0;
-        newY = 0;
+        newX = workArea.x;
+        newY = workArea.y;
       } else if (newEdge === 'top') {
-        newX = 0;
-        newY = 0;
+        newX = workArea.x;
+        newY = workArea.y;
       }
 
       note.snapEdge = newEdge;
@@ -613,10 +613,13 @@ class StickyNoteManager {
       }
     };
 
-    // 恢复位置和置顶状态
+    // 恢复位置和置顶状态（位置需收敛到当前屏幕，避免缩放/分辨率变化后便签落在屏幕外）
     if (options.position && options.position.x != null && options.position.y != null) {
-      winOptions.x = options.position.x;
-      winOptions.y = options.position.y;
+      const restoredPosition = this.clampPositionToDisplay(
+        options.position.x, options.position.y, timelineWidth, timelineHeight
+      );
+      winOptions.x = restoredPosition.x;
+      winOptions.y = restoredPosition.y;
     }
     if (options.isPinned) {
       winOptions.alwaysOnTop = true;
@@ -735,12 +738,16 @@ class StickyNoteManager {
       }
     }
     // 创建便签窗口
+    const noteWidth = this.settings.defaultWidth || 300;
+    const noteHeight = this.settings.minHeight || 60;
+    // 恢复位置时收敛到当前屏幕，避免缩放/分辨率变化后便签落在屏幕外
+    const restoredPosition = this.clampPositionToDisplay(task.position_x, task.position_y, noteWidth, noteHeight);
     const win = new BrowserWindow({
-      width: this.settings.defaultWidth || 300,
-      height: this.settings.minHeight || 60,
+      width: noteWidth,
+      height: noteHeight,
       show: false,
-      x: task.position_x || undefined,
-      y: task.position_y || undefined,
+      x: restoredPosition ? restoredPosition.x : undefined,
+      y: restoredPosition ? restoredPosition.y : undefined,
       alwaysOnTop: task.is_pinned === 1,
       frame: false,
       transparent: true,
@@ -833,6 +840,60 @@ class StickyNoteManager {
     return display.workArea;
   }
 
+  /**
+   * 将保存的便签坐标收敛到当前显示器工作区内。
+   * 用户修改缩放比例/分辨率或拔掉副屏后，旧坐标可能落在屏幕外（表现为便签“消失”），
+   * 这里按与目标矩形重叠面积最大的显示器回收，完全不相交时回落到主显示器。
+   */
+  clampPositionToDisplay(x, y, width, height) {
+    if (x == null || y == null) return null;
+    const displays = screen.getAllDisplays();
+    if (displays.length === 0) return null;
+
+    const w = Math.max(1, Math.round(width || this.settings.defaultWidth || 300));
+    const h = Math.max(1, Math.round(height || this.settings.minHeight || 60));
+    const targetX = Math.round(x);
+    const targetY = Math.round(y);
+
+    let workArea = null;
+    let bestArea = 0;
+    for (const d of displays) {
+      const wa = d.workArea;
+      const overlapW = Math.min(targetX + w, wa.x + wa.width) - Math.max(targetX, wa.x);
+      const overlapH = Math.min(targetY + h, wa.y + wa.height) - Math.max(targetY, wa.y);
+      const area = Math.max(0, overlapW) * Math.max(0, overlapH);
+      if (area > bestArea) {
+        bestArea = area;
+        workArea = wa;
+      }
+    }
+    if (!workArea) workArea = screen.getPrimaryDisplay().workArea;
+
+    const maxX = workArea.x + Math.max(0, workArea.width - w);
+    const maxY = workArea.y + Math.max(0, workArea.height - h);
+    return {
+      x: Math.min(Math.max(workArea.x, targetX), maxX),
+      y: Math.min(Math.max(workArea.y, targetY), maxY)
+    };
+  }
+
+  /**
+   * 移动便签窗口并保持尺寸不变。
+   * Windows 在非 100% 缩放（125%/150%）下会把 DIP 换算成物理像素并向上取整，
+   * 只用 setPosition 连续移动会让取整误差累加到窗口尺寸上（便签越拖越宽），
+   * 因此这里显式带上当前宽高。
+   */
+  moveWindow(win, x, y) {
+    if (!win || win.isDestroyed()) return;
+    const bounds = win.getBounds();
+    win.setBounds({
+      x: Math.round(x),
+      y: Math.round(y),
+      width: bounds.width,
+      height: bounds.height
+    });
+  }
+
   startDrag(id, mouseX, mouseY) {
     const note = this.notes.get(id);
     if (note) {
@@ -844,7 +905,7 @@ class StickyNoteManager {
           const bounds = note.win.getBounds();
           const newX = Math.round(mouseX - bounds.width / 2);
           const newY = Math.round(mouseY - 30);
-          note.win.setPosition(newX, newY);
+          this.moveWindow(note.win, newX, newY);
         }
       }
     }
@@ -884,32 +945,36 @@ class StickyNoteManager {
     let snapEdge = null;
     let newX = bounds.x;
     let newY = bounds.y;
+    // 使用工作区左上角原点，兼容多显示器（工作区 x/y 可能不为 0）与任务栏在左/上的情况
+    const workLeft = workArea.x;
+    const workTop = workArea.y;
+    const workRight = workArea.x + workArea.width;
 
     // 检测顶部贴边（松开鼠标后检测）
-    if (bounds.y <= threshold) {
-      newY = 0;
+    if (bounds.y <= workTop + threshold) {
+      newY = workTop;
       snapEdge = 'top';
     }
     // 检测左侧贴边（松开鼠标后检测）
-    else if (bounds.x <= threshold) {
-      newX = 0;
+    else if (bounds.x <= workLeft + threshold) {
+      newX = workLeft;
       snapEdge = 'left';
     }
     // 检测右侧贴边（松开鼠标后检测）
     else {
       const rightEdge = bounds.x + bounds.width;
-      const isNearEdge = rightEdge >= workArea.width - threshold;
-      const isOutside = rightEdge > workArea.width;
+      const isNearEdge = rightEdge >= workRight - threshold;
+      const isOutside = rightEdge > workRight;
       
       if (isNearEdge || isOutside) {
         snapEdge = 'right';
-        newX = workArea.width - bounds.width;
+        newX = workRight - bounds.width;
       }
     }
 
     if (snapEdge && !note.isFolded) {
       if (newX !== bounds.x || newY !== bounds.y) {
-        win.setPosition(newX, newY);
+        this.moveWindow(win, newX, newY);
       }
       this.foldNote(win, id, snapEdge);
     } 
@@ -937,14 +1002,14 @@ class StickyNoteManager {
     let newX = currentBounds.x;
     let newY = currentBounds.y;
 
-    // 根据贴边方向调整折叠后的位置，使折叠窗口仍贴边
+    // 根据贴边方向调整折叠后的位置，使折叠窗口仍贴边（基于工作区原点，兼容任务栏/多显示器）
+    const snapWorkArea = this.getCurrentDisplayWorkArea(win);
     if (edge === 'right') {
-      const workArea = this.getCurrentDisplayWorkArea(win);
-      newX = workArea.width - foldedSize;
+      newX = snapWorkArea.x + snapWorkArea.width - foldedSize;
     } else if (edge === 'left') {
-      newX = 0;
+      newX = snapWorkArea.x;
     } else if (edge === 'top') {
-      newY = 0;
+      newY = snapWorkArea.y;
     }
 
     // 先解除最小尺寸限制，确保折叠窗口能真正变为 45x45

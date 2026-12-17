@@ -1,5 +1,5 @@
 // src/main/windows/mainWindow.js
-const { BrowserWindow, Menu, nativeImage } = require('electron');
+const { BrowserWindow, Menu, nativeImage, screen } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { getResourcePath } = require('../utils/resourcePath');
@@ -25,9 +25,13 @@ function createAppIcon() {
 }
 
 function createMainWindow() {
+  // 按当前显示器工作区收敛尺寸：小屏/高缩放下固定 1200x700 会超出可视区域
+  const { workArea } = screen.getPrimaryDisplay();
+  const width = Math.min(1200, workArea.width);
+  const height = Math.min(700, workArea.height);
   const win = new BrowserWindow({
-    width: 1200,
-    height: 700,
+    width,
+    height,
     icon: createAppIcon(),
     webPreferences: {
       nodeIntegration: false,
