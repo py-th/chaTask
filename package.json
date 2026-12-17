@@ -1,7 +1,7 @@
 {
   "name": "chatask",
   "version": "1.0.0",
-  "description": "",
+  "description": "Turn chat messages into desktop task notes",
   "main": "src/main/index.js",
   "scripts": {
     "dev": "chcp 65001 >nul && electron-vite dev",
